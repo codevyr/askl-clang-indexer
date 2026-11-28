@@ -45,12 +45,18 @@ endif()
 message(STATUS "Found libclang: ${LIBCLANG_LIB}")
 message(STATUS "Found clang headers: ${LIBCLANG_INCLUDE_DIRS}")
 
+# Fetched dependencies are pinned by full commit hash, never by tag: a tag is
+# a name the upstream owner can move, a hash is not. The tag each hash was
+# read from is kept beside it; to upgrade, take the new tag's hash from
+# `git ls-remote --tags <repository>` (the peeled `^{}` line if the tag is
+# annotated) and change both.
+
 # Header-only CLI library
 include(FetchContent)
 FetchContent_Declare(
   CLI11
   GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
-  GIT_TAG v2.6.2
+  GIT_TAG 37bb6edc5317e99af72ef48405e65d9ca5218861 # v2.6.2
 )
 FetchContent_MakeAvailable(CLI11)
 
@@ -58,7 +64,7 @@ FetchContent_MakeAvailable(CLI11)
 FetchContent_Declare(
   googletest
   GIT_REPOSITORY https://github.com/google/googletest.git
-  GIT_TAG v1.14.0
+  GIT_TAG f8d7d77c06936315286eb55f8de22cd23c188571 # v1.14.0
 )
 FetchContent_MakeAvailable(googletest)
 
