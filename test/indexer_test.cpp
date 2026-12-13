@@ -237,7 +237,9 @@ RunResult runFixture(const std::string& fixture_name,
                 << "Bad ref range in " << file.module_path
                 << ": start=" << ref.from_offset_start << " > end=" << ref.from_offset_end;
             auto it = id_to_name.find(ref.to_symbol_local_id);
-            std::string to_name = (it != id_to_name.end()) ? it->second : "UNKNOWN";
+            // Relative like every other path here: an `#include` refers to a
+            // FILE symbol, whose name is the file's path.
+            std::string to_name = (it != id_to_name.end()) ? strip_root(it->second) : "UNKNOWN";
             ExpectedRef found{rel_path, to_name, ref.from_offset_start, ref.from_offset_end,
                               static_cast<int>(ref.roles), ref.relation, 0};
             auto w = file.witnesses.find(
@@ -339,6 +341,8 @@ INSTANTIATE_TEST_SUITE_P(
             },
             // refs (file, symbol, start_offset, end_offset)
             {
+                {"main.c", "ops.h", 9, 16, 0, 0},  // #include
+                {"ops.c", "ops.h", 9, 16, 0, 0},  // #include
                 {"main.c", "file_ops", 43, 51},
                 {"main.c", "file_ops", 88, 96},
                 {"main.c", "setup", 106, 111},
@@ -377,6 +381,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"pick_color", GLOBAL, FUNCTION},
             },
             {
+                {"main.c", "colors.h", 9, 19, 0, 0},  // #include
                 {"main.c", "color", 52, 57},
                 {"main.c", "GREEN", 80, 85},
                 {"main.c", "RED", 62, 65},
@@ -408,6 +413,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"types.h", GLOBAL, FILETYPE},
             },
             {
+                {"main.c", "types.h", 9, 18, 0, 0},  // #include
                 {"main.c", "handle", 38, 44},
                 {"main.c", "point.x", 71, 72},
                 {"main.c", "point.y", 84, 85},
@@ -444,6 +450,8 @@ INSTANTIATE_TEST_SUITE_P(
                 {"verbose", GLOBAL, DATA},
             },
             {
+                {"config.c", "config.h", 9, 19, 0, 0},  // #include
+                {"main.c", "config.h", 9, 19, 0, 0},  // #include
                 {"main.c", "verbose", 47, 54},
                 {"main.c", "app_name", 82, 90},
             }
@@ -486,6 +494,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"types.h", GLOBAL, FILETYPE},
             },
             {
+                {"main.c", "types.h", 9, 18, 0, 0},  // #include
                 {"main.c", "list", 36, 40},
                 {"main.c", "node_t", 45, 51},
                 {"types.h", "node", 64, 68},
@@ -509,6 +518,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"status.h", GLOBAL, FILETYPE},
             },
             {
+                {"handler.c", "status.h", 9, 19, 0, 0},  // #include
                 {"handler.c", "status", 43, 49},
                 {"handler.c", "ERR_IO", 109, 115},
                 {"handler.c", "ERR_IO", 218, 224},
@@ -538,6 +548,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"status", GLOBAL, TYPE},
             },
             {
+                {"main.c", "macros.h", 9, 19, 0, 0},  // #include
                 // The BODY refs: each macro names these itself, in macros.h.
                 {"macros.h", "result", 321, 327},
                 {"macros.h", "S_OK", 411, 415},
@@ -581,6 +592,7 @@ INSTANTIATE_TEST_SUITE_P(
             // touched, all at the same offsets: three edges from `types.h` to
             // types the text at that position never mentions.
             {
+                {"main.c", "types.h", 9, 18, 0, 0},  // #include
                 {"main.c", "any_type", 33, 41},
                 // ALL_TYPES's body invokes ONE_TYPE three times: three
                 // layerwise edges ALL_TYPES -> ONE_TYPE, from the body text.
@@ -648,6 +660,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"x", GLOBAL, DATA},
             },
             {
+                {"main.c", "types.h", 9, 18, 0, 0},  // #include
                 // TypeRefs from real source have proper ranges (start < end)
                 {"main.c", "alpha", 249, 254},
                 {"main.c", "beta", 266, 270},
@@ -702,6 +715,8 @@ INSTANTIATE_TEST_SUITE_P(
                 {"types.h", GLOBAL, FILETYPE},
             },
             {
+                {"a.c", "types.h", 9, 18, 0, 0},  // #include
+                {"b.c", "types.h", 9, 18, 0, 0},  // #include
                 {"a.c", "result_t", 20, 28},
                 {"a.c", "result_t", 52, 60},
                 {"a.c", "result_t.quot", 70, 74},
@@ -743,6 +758,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"puts", GLOBAL, FUNCTION},
             },
             {
+                {"main.c", "log.h", 9, 16, 0, 0},  // #include
                 {"log.h", "puts", 49, 53},
                 // The invocation edge.  `puts` is named by LOG's body, in
                 // log.h, and appears there -- not here, where the text says
@@ -768,6 +784,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"output", GLOBAL, FUNCTION},
             },
             {
+                {"main.c", "macros.h", 9, 19, 0, 0},  // #include
                 // The whole chain, one edge per layer, each read from the
                 // `#define` body that names it:
                 //
@@ -805,6 +822,7 @@ INSTANTIATE_TEST_SUITE_P(
             // expansion-site mechanism had nothing to attribute.  The use of
             // the macro itself was invisible to the graph.
             {
+                {"main.c", "macros.h", 9, 19, 0, 0},  // #include
                 {"main.c", "MAX_SIZE", 29, 37},
                 {"main.c", "MIN", 76, 79},
             },
@@ -839,6 +857,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"register_driver", GLOBAL, MACRO},
             },
             {
+                {"main.c", "register.h", 9, 21, 0, 0},  // #include
                 {"main.c", "driver_info", 37, 48},
                 {"main.c", "driver_info.id", 61, 63, WRITE, 0},  // .id = 42: the field is written
                 // The invocation edge at the register_driver name span.  It
@@ -918,7 +937,9 @@ INSTANTIATE_TEST_SUITE_P(
                 {"do_work", GLOBAL, FUNCTION},
                 {"impl.c", GLOBAL, FILETYPE},
             },
-            {},
+            {
+                {"impl.c", "api.h", 9, 16, 0, 0},  // #include
+            },
             {
                 {"api.h", "API_H", 1},
                 {"api.h", "api.h", 7},
@@ -960,6 +981,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"setup", GLOBAL, FUNCTION},
             },
             {
+                {"main.c", "errors.h", 9, 19, 0, 0},  // #include
                 {"errors.h", "config", 434, 440},
                 {"errors.h", "config", 570, 576},
                 {"main.c", "config", 28, 34},
@@ -997,6 +1019,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"some_macro", GLOBAL, MACRO},
             },
             {
+                {"main.c", "macros.h", 9, 19, 0, 0},  // #include
                 // The body refs, in macros.h, where some_macro names them.
                 {"macros.h", "do_something", 86, 98},
                 {"macros.h", "GLOBAL_VARIABLE", 105, 120},
@@ -1088,6 +1111,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"write_func_t", GLOBAL, TYPE},
             },
             {
+                {"main.c", "ops.h", 9, 16, 0, 0},  // #include
                 {"main.c", "iface_ops", 170, 179},
                 {"main.c", "iface_ops", 276, 285},
                 {"main.c", "iface_ops.read", 303, 307},     // MemberRefExpr: ops->read(...)
@@ -1122,6 +1146,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"write_func_t", GLOBAL, TYPE},
             },
             {
+                {"main.c", "ops.h", 9, 16, 0, 0},  // #include
                 {"main.c", "iface_ops", 170, 179},
                 {"main.c", "my_read", 200, 207},              // positional init funcPtrRef
                 {"main.c", "my_write", 213, 221},             // positional init funcPtrRef
@@ -1149,6 +1174,7 @@ INSTANTIATE_TEST_SUITE_P(
                 {"threshold", GLOBAL, DATA},
             },
             {
+                {"main.c", "log.h", 9, 16, 0, 0},  // #include
                 // The body: DEV_PRINT names printk, in log.h.
                 {"log.h", "printk", 178, 184},
                 // The invocations, at the macro name span.
@@ -1199,6 +1225,7 @@ INSTANTIATE_TEST_SUITE_P(
             },
             // refs (file, symbol, start, end, roles, relation)
             {
+                {"main.c", "ops.h", 9, 16, 0, 0},  // #include
                 {"main.c", "DEFINE_COUNTER", 252, 266, 0, 0},             // DEFINE_COUNTER(hits);
                 {"main.c", "file_ops", 289, 297, 0, 0},                   // static struct file_ops ops = {
                 {"main.c", "file_ops.read", 311, 315, WRITE, 0},          // .read = my_read,
@@ -2268,6 +2295,8 @@ TEST(ObjectRoots, ARefSitsWhereItsNameIsWritten) {
                   {"from_body", "MODE_OFF"},
                   {"MODE_OFF", "cfg.mode"},
                   {"MODE_OFF", "cfg"},
+                  // The `#include` names the header.
+                  {"main.c", "m.h"},
               }));
 }
 
@@ -2341,6 +2370,8 @@ TEST(ObjectRoots, MacroEdgesAreLayerwise) {
                   // owning the invocation edge by tree parentage produced
                   // `DEV_PRINT -> LEVEL`.  The text is the caller's.
                   {"handler", "LEVEL"},
+                  // The `#include` names the header.
+                  {"main.c", "log.h"},
               }));
 
     // And a CHAIN: one edge per layer, so `handler -> output` is four hops.
@@ -2354,6 +2385,7 @@ TEST(ObjectRoots, MacroEdgesAreLayerwise) {
                   {"FATAL", "ERR"},
                   {"ERR", "MSG"},
                   {"MSG", "output"},
+                  {"main.c", "macros.h"},
               }));
 }
 
@@ -2425,6 +2457,8 @@ TEST(ObjectRoots, ADefinitionNamedThroughAMacroContainsItsBody) {
                   {"main.c", "PROFILE_FUNC"},
                   {"alias", "renamed"},
                   {"main.c", "alias"},
+                  // The `#include` names the header.
+                  {"main.c", "prof.h"},
                   // Wholly generated: the same rule.  What the generated body
                   // calls is named by the `#define`.
                   {"DEFINE_SHOW", "event_show"},
@@ -2645,6 +2679,8 @@ TEST(ObjectRoots, APastedNameIsReferencedWhereItsPartWasTyped) {
               (std::set<std::pair<std::string, std::string>>{
                   {"direct", "CALL"},
                   {"direct", "mod.pml_send"},
+                  // The `#include` names the header.
+                  {"main.c", "mod.h"},
                   {"layered", "OUTER"},
                   {"layered", "mod.pml_recv"},
                   {"via_body", "PROBE"},
@@ -3206,8 +3242,10 @@ TEST(ObjectRoots, WhatAnIncludeInsideADeclarationBringsInIsReadThere) {
     EXPECT_TRUE(sits.count({"more.h", "sys_close"}));
 
     // File scope is not a declaration: the first `#include` of the header
-    // gives the file nothing.
-    for (const auto& edge : sits) EXPECT_NE(edge.first, "main.c") << edge.second;
+    // gives the file nothing -- but the reference to the header itself, which
+    // every `#include` is (`IncludeReferences`).
+    for (const auto& edge : sits)
+        if (edge.second != "syscalls.h") EXPECT_NE(edge.first, "main.c") << edge.second;
 
     // Nobody typed a name on the `#include` line, so being reached through
     // one is not what gets a symbol listed.
@@ -4495,4 +4533,137 @@ TEST(ObjectRoots, EveryInstanceFormsAValidTree) {
                     << ") is narrower than one DFS stride";
         }
     }
+}
+
+// AN `#include` IS A REFERENCE TO THE FILE IT INCLUDES.
+//
+//     a.c:   #include "a.h"           b2.c:  #include "a.h"
+//            #include "b.h"
+//     a.h:   #include "c.h"
+//
+// One reference per directive, from the including file to the included file's
+// FILE symbol, on the operand that names it (`"a.h"`, quotes and all), with
+// the whole directive as its full span, stating no role and no relation.
+// Only the DIRECT include: `c.h` is `a.h`'s reference, not `a.c`'s.  `a.h`'s
+// directive is read by both units and is one reference.  `missing.c` includes
+// a file that does not exist, which is no file and so no reference.
+namespace {
+struct IncludeRef {
+    std::string from, to;
+    int32_t start, end, full_start, full_end;
+    unsigned roles;
+    int relation;
+    std::string sits_in;
+    bool operator<(const IncludeRef& o) const {
+        return std::tie(from, start, end, to, sits_in) <
+               std::tie(o.from, o.start, o.end, o.to, o.sits_in);
+    }
+    bool operator==(const IncludeRef& o) const {
+        return !(*this < o) && !(o < *this) && full_start == o.full_start &&
+               full_end == o.full_end && roles == o.roles && relation == o.relation;
+    }
+};
+void PrintTo(const IncludeRef& r, std::ostream* os) {
+    *os << "{" << r.from << " [" << r.start << "," << r.end << ") full [" << r.full_start
+        << "," << r.full_end << ") -> " << r.to << " roles=" << r.roles
+        << " rel=" << r.relation << " in " << r.sits_in << "}";
+}
+/// Every reference whose target is a FILE symbol, with the innermost
+/// instance it sits in.
+std::vector<IncludeRef> includeRefs(const BuiltFixture& built) {
+    std::set<int64_t> files;
+    for (const auto& sym : built.project.symbols())
+        if (sym.type() == askl::index::FILE) files.insert(sym.local_id());
+    std::vector<IncludeRef> out;
+    for (const auto& obj : built.project.objects()) {
+        const std::string from = obj.filesystem_path().substr(obj.filesystem_path().rfind('/') + 1);
+        for (const auto& ref : obj.refs()) {
+            if (!files.count(ref.to_symbol_local_id())) continue;
+            const askl::index::SymbolInstance* owner = nullptr;
+            for (const auto& i : obj.symbol_instances())
+                if (i.dfs_enter() < ref.dfs_enter() && ref.dfs_enter() < i.dfs_exit() &&
+                    (!owner || i.dfs_enter() > owner->dfs_enter()))
+                    owner = &i;
+            out.push_back({from, built.name.at(ref.to_symbol_local_id()),
+                           ref.from_offset_start(), ref.from_offset_end(),
+                           ref.has_full() ? ref.full().start() : -1,
+                           ref.has_full() ? ref.full().end() : -1, ref.roles(),
+                           static_cast<int>(ref.relation()),
+                           owner ? built.name.at(owner->symbol_local_id()) : "NONE"});
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+} // namespace
+
+TEST(IncludeReferences, AnIncludeIsAReferenceToTheFileItIncludes) {
+    BuiltFixture built("include_is_reference", std::vector<std::string>{"a.c", "b2.c", "missing.c"});
+    std::vector<IncludeRef> want{
+        {"a.c", "a.h", 9, 14, 0, 14, 0, 0, "a.c"},
+        {"a.c", "b.h", 24, 29, 15, 29, 0, 0, "a.c"},
+        {"a.h", "c.h", 9, 14, 0, 14, 0, 0, "a.h"},
+        {"b2.c", "a.h", 9, 14, 0, 14, 0, 0, "b2.c"},
+    };
+    EXPECT_EQ(includeRefs(built), want);
+}
+
+// The same, whichever unit reads the shared header first: one reference.
+TEST(IncludeReferences, AHeadersOwnIncludeIsOneReferenceWhateverTheUnitOrder) {
+    BuiltFixture one("include_is_reference", std::vector<std::string>{"b2.c", "a.c"});
+    BuiltFixture other("include_is_reference", std::vector<std::string>{"a.c", "b2.c"});
+    EXPECT_EQ(includeRefs(one), includeRefs(other));
+    size_t from_a_h = 0;
+    for (const auto& r : includeRefs(one)) from_a_h += r.from == "a.h";
+    EXPECT_EQ(from_a_h, 1u);
+}
+
+// The forms a directive can take.  `#include HDR` is read on the macro its
+// author typed, `#import` is an `#include` that happens once, blanks around
+// the operand are not part of it, and `__has_include` includes nothing.
+TEST(IncludeReferences, EveryFormOfTheDirectiveIsReadOnItsOperand) {
+    BuiltFixture built("include_is_reference", std::vector<std::string>{"odd.c"});
+    std::vector<IncludeRef> want{
+        {"a.h", "c.h", 9, 14, 0, 14, 0, 0, "a.h"},
+        {"odd.c", "b.h", 27, 30, 18, 30, 0, 0, "odd.c"},
+        {"odd.c", "c.h", 39, 44, 31, 44, 0, 0, "odd.c"},
+        {"odd.c", "a.h", 58, 63, 45, 63, 0, 0, "odd.c"},
+    };
+    EXPECT_EQ(includeRefs(built), want);
+}
+
+// An `#include` inside a declaration lies in that declaration; one at file
+// scope in the file.  What the included file brings in is copied as before.
+TEST(IncludeReferences, AnIncludeInsideADeclarationSitsInIt) {
+    BuiltFixture built("include_inside_declaration", std::vector<std::string>{"main.c"});
+    std::set<std::pair<std::string, std::string>> sits;
+    for (const auto& r : includeRefs(built)) sits.insert({r.sits_in, r.to});
+    EXPECT_EQ(sits, (std::set<std::pair<std::string, std::string>>{
+                        {"main.c", "syscalls.h"},
+                        {"table", "syscalls.h"},
+                        {"dispatch", "syscalls.h"},
+                        {"syscalls.h", "more.h"},
+                    }));
+    auto reach = built.reach();
+    EXPECT_TRUE(reach.count({"main.c", "syscalls.h"}));
+    EXPECT_FALSE(reach.count({"main.c", "more.h"})) << "only the direct include";
+}
+
+// `#include_next` is an `#include` that resumes the search after the
+// directory its own file was found in: a reference to the file it found.
+TEST(IncludeReferences, AnIncludeNextRefersToTheFileItFound) {
+    using Units = BuiltFixture::Units;
+    BuiltFixture built("include_is_reference", Units{{{"next.c", "-Iinc1 -Iinc2"}}});
+    std::vector<IncludeRef> want{
+        {"n.h", "n.h", 14, 19, 0, 19, 0, 0, "n.h"},
+        {"next.c", "n.h", 9, 14, 0, 14, 0, 0, "next.c"},
+    };
+    EXPECT_EQ(includeRefs(built), want);
+    // Two files: the one `next.c` names and the one `#include_next` found.
+    std::set<int64_t> targets;
+    for (const auto& obj : built.project.objects())
+        for (const auto& ref : obj.refs())
+            if (built.name.at(ref.to_symbol_local_id()) == "n.h")
+                targets.insert(ref.to_symbol_local_id());
+    EXPECT_EQ(targets.size(), 2u);
 }

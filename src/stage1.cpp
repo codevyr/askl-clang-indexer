@@ -181,6 +181,7 @@ CXChildVisitResult Stage1::macroVisitor(CXCursor cursor, CXCursor parent, CXClie
         const auto end = static_cast<int32_t>(end_off);
         self->inclusions_[fi][start] = {end, to};
         self->includes_of_[fi].insert(to);
+        self->addIncludeRef(fi, start, end, to);
 
         self->enterFile(fi);
         bool inside = false;
@@ -193,6 +194,37 @@ CXChildVisitResult Stage1::macroVisitor(CXCursor cursor, CXCursor parent, CXClie
     }
 
     return CXChildVisit_Continue;
+}
+
+void Stage1::addIncludeRef(size_t fi, int32_t start, int32_t end, size_t included) {
+    // The operand: what follows the directive's name, up to the end of the
+    // directive, without the blanks around it.
+    const std::vector<uint8_t>& text = result_.files[fi].content;
+    if (start < 0 || end <= start || static_cast<size_t>(end) > text.size()) return;
+    auto blank = [](uint8_t c) { return c == ' ' || c == '\t'; };
+    auto ident = [](uint8_t c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9');
+    };
+    int32_t from = start;
+    if (text[static_cast<size_t>(from)] == '#') ++from;
+    while (from < end && blank(text[static_cast<size_t>(from)])) ++from;
+    while (from < end && ident(text[static_cast<size_t>(from)])) ++from;
+    while (from < end && blank(text[static_cast<size_t>(from)])) ++from;
+    int32_t to = end;
+    while (to > from && blank(text[static_cast<size_t>(to - 1)])) --to;
+    if (from >= to) return;
+
+    const std::string& name = result_.files[included].module_path;
+    auto [file_sym, _] = symbols_.getOrCreate(name, SCOPE_GLOBAL, SYMTYPE_FILE);
+    RefPlace at;
+    at.fi = fi;
+    at.start = from;
+    at.end = to;
+    // What the operand names is what the preprocessor resolved it to, which
+    // clang has told us; its text need not resemble the file's path.
+    at.unspelled = true;
+    insertRef(at, file_sym, name, start, end);
 }
 
 void Stage1::enterFile(size_t fi) {

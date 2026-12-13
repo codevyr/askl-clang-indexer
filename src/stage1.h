@@ -318,8 +318,9 @@ public:
         size_t fi = 0;
         int32_t start = -1, end = -1;
         /// The range is a macro that BUILDS the name rather than a part of it
-        /// (`PasteSite::by_callback`), so the text there cannot be expected
-        /// to spell the symbol.
+        /// (`PasteSite::by_callback`), or the operand of an `#include`, which
+        /// names a file by where the search found it -- so the text there
+        /// cannot be expected to spell the symbol.
         bool unspelled = false;
         /// See `RefData::pasted` and `RefData::typed_in_define`.
         bool pasted = false;
@@ -748,4 +749,31 @@ private:
     std::vector<IncludeFrame> include_stack_;
     /// The next entry of the record is written in `fi`.
     void enterFile(size_t fi);
+
+    // --- AN `#include` IS A REFERENCE TO THE FILE IT INCLUDES -------------
+    //
+    //     #include "a.h"
+    //
+    // names a file as surely as `foo()` names a function, and `refs file`
+    // reads it like any other reference.  One reference per directive, from
+    // the file the directive is written in to the FILE symbol of the file the
+    // preprocessor resolved it to (`clang_getIncludedFile`):
+    //
+    //  - its range is the OPERAND, the token that names the file -- `"a.h"`,
+    //    `<linux/fs.h>`, or `HDR` in `#include HDR` -- since a reference's
+    //    range is the token that names its target; the whole directive is its
+    //    `full` span;
+    //  - it states no role and no relation, which is what a reference that
+    //    only names its target is;
+    //  - it sits where its text is, like every reference: at file scope in the
+    //    file's own instance, inside a declaration (`.def` and X-macro lists)
+    //    in that declaration too;
+    //  - it is the DIRECT include only.  A header's own `#include` lines are
+    //    that header's references, in its text, met once per unit that
+    //    reaches it and merged like any other repeat.
+    //
+    // A directive whose file was not found has no target and writes nothing.
+    // The copies of what such a file brings in (`includedInside`) are a
+    // separate matter and are unchanged.
+    void addIncludeRef(size_t fi, int32_t start, int32_t end, size_t included);
 };
