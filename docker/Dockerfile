@@ -26,11 +26,15 @@ FROM debian:trixie-slim
 
 ARG LLVM_VERSION
 
+# git: the indexer runs `git ls-files` itself, to add the tracked files no
+# translation unit opens (Makefiles, scripts, docs, unbuilt sources).  An
+# image without it indexes without them and only prints a warning.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libclang1-${LLVM_VERSION} \
     libclang-common-${LLVM_VERSION}-dev \
     libprotobuf32t64 \
     gosu \
+    git \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 65532 nonroot \
