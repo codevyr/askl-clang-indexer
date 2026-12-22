@@ -4667,3 +4667,208 @@ TEST(IncludeReferences, AnIncludeNextRefersToTheFileItFound) {
                 targets.insert(ref.to_symbol_local_id());
     EXPECT_EQ(targets.size(), 2u);
 }
+
+// --- A body for every kind ---
+//
+// The engine asks a statement only of its instances that have a body, and the
+// body is the `content` span the index records.  So every instance written out
+// with a body of its own has one, and none other does: a prototype, an
+// `extern`, a forward declaration, a comment.  An empty span is a body (a
+// `#define X` with nothing after it); an absent one is not.
+
+namespace {
+/// "name TYPE" -> "[the body's text]", or "none" where the index records no
+/// body.  Declarations, definitions and comments only: files and containers
+/// are not this table's.
+std::map<std::string, std::string> bodiesOf(const BuiltFixture& built) {
+    std::map<std::string, std::string> out;
+    for (const auto& obj : built.project.objects())
+        for (const auto& i : obj.symbol_instances()) {
+            const char* type = nullptr;
+            switch (i.instance_type()) {
+            case askl::index::InstanceType::DEFINITION: type = "DEF"; break;
+            case askl::index::InstanceType::DECLARATION: type = "DECL"; break;
+            case askl::index::InstanceType::DOCUMENTATION: type = "DOC"; break;
+            default: continue;
+            }
+            const std::string key = built.name.at(i.symbol_local_id()) + " " + type;
+            std::string body = "none";
+            if (i.has_content()) {
+                EXPECT_LE(i.start_offset(), i.content().start()) << key;
+                EXPECT_LE(i.content().start(), i.content().end()) << key;
+                EXPECT_LE(i.content().end(), i.end_offset()) << key;
+                body = "[" +
+                       obj.content().substr(i.content().start(),
+                                            i.content().end() - i.content().start()) +
+                       "]";
+            }
+            EXPECT_TRUE(out.emplace(key, body).second) << "two instances: " << key;
+        }
+    return out;
+}
+
+/// The instance `name` of `type`: where its body is, as offsets.
+std::pair<int32_t, int32_t> bodyAt(const BuiltFixture& built, const std::string& name,
+                                   askl::index::InstanceType type) {
+    for (const auto& obj : built.project.objects())
+        for (const auto& i : obj.symbol_instances())
+            if (i.instance_type() == type && built.name.at(i.symbol_local_id()) == name &&
+                i.has_content())
+                return {i.content().start(), i.content().end()};
+    return {-1, -1};
+}
+} // namespace
+
+// A struct, union or enum DEFINITION: its braces.  A forward declaration:
+// none.  A `{` in a comment between the name and the body is not the body's.
+TEST(Bodies, ARecordDefinitionsBodyIsItsBraces) {
+    BuiltFixture built("body_records", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["fwd_s DECL"], "none");
+    EXPECT_EQ(b["fwd_u DECL"], "none");
+    EXPECT_EQ(b["fwd_e DECL"], "none");
+    EXPECT_EQ(b["fwd_s DEF"], "[{ int a; }]");
+    EXPECT_EQ(b["point DEF"], "[{\n    int x;\n    int y;\n}]");
+    EXPECT_EQ(b["value DEF"], "[{\n    int i;\n    float f;\n}]");
+    EXPECT_EQ(b["color DEF"], "[{ RED, GREEN }]");
+    EXPECT_EQ(b["commented DEF"], "[{ int z; }]");
+}
+
+// A typedef that wraps no record definition: its extent.  One that wraps a
+// definition: the braces of that definition, as the record itself has.
+TEST(Bodies, ATypedefsBodyIsItsExtentOrTheBracesItWraps) {
+    BuiltFixture built("body_typedef", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["myint DEF"], "[typedef int myint]");
+    EXPECT_EQ(b["x_t DEF"], "[typedef struct x x_t]");
+    EXPECT_EQ(b["fn_t DEF"], "[typedef int (*fn_t)(int)]");
+    EXPECT_EQ(b["x DECL"], "none");
+    EXPECT_EQ(b["wrapped DEF"], "[{ int a; }]");
+    EXPECT_EQ(b["wrapped_t DEF"], "[{ int a; }]");
+}
+
+// A variable DEFINITION: its initializer, or its extent where it has none.
+// An `extern` declaration: none.
+TEST(Bodies, AVariablesBodyIsItsInitializerOrItsExtent) {
+    BuiltFixture built("body_variables", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["with_init DEF"], "[42]");
+    EXPECT_EQ(b["lock DEF"], "[struct mutex lock]");
+    EXPECT_EQ(b["later DEF"], "[1 + 2]");
+    EXPECT_EQ(b["name DEF"], "[\"x\"]");
+    EXPECT_EQ(b["later DECL"], "none");
+    EXPECT_EQ(b["declared_only DECL"], "none");
+}
+
+// An enum constant: its value where one is written, else its extent.
+TEST(Bodies, AnEnumConstantsBodyIsItsValueOrItsExtent) {
+    BuiltFixture built("body_enum_constants", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["NO_VALUE DEF"], "[NO_VALUE]");
+    EXPECT_EQ(b["WITH_VALUE DEF"], "[5]");
+    EXPECT_EQ(b["EXPR DEF"], "[WITH_VALUE + 1]");
+}
+
+// A macro: its replacement text.  `#define X` with nothing after it has an
+// EMPTY body -- recorded, at the end of its name or its parameter list.
+TEST(Bodies, AMacrosBodyIsItsReplacementText) {
+    BuiltFixture built("body_macros", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["EMPTY DEF"], "[]");
+    EXPECT_EQ(b["VALUE DEF"], "[42]");
+    EXPECT_EQ(b["TWICE DEF"], "[((x) * 2)]");
+    EXPECT_EQ(b["NOARGS DEF"], "[]");
+    EXPECT_EQ(b["SPLICED DEF"], "[(1 + \\\n     2)]");
+    EXPECT_EQ(b["COMMENTED DEF"], "[7]");
+
+    const std::string text = "#define EMPTY\n#define VALUE 42\n#define TWICE(x) ((x) * 2)\n"
+                             "#define NOARGS()\n";
+    const int32_t empty_end = static_cast<int32_t>(text.find("EMPTY") + 5);
+    const int32_t noargs_end = static_cast<int32_t>(text.find("NOARGS()") + 8);
+    EXPECT_EQ(bodyAt(built, "EMPTY", askl::index::InstanceType::DEFINITION),
+              std::make_pair(empty_end, empty_end));
+    EXPECT_EQ(bodyAt(built, "NOARGS", askl::index::InstanceType::DEFINITION),
+              std::make_pair(noargs_end, noargs_end));
+}
+
+// A field: its extent.
+TEST(Bodies, AFieldsBodyIsItsExtent) {
+    BuiltFixture built("body_fields", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["s.plain DEF"], "[int plain]");
+    EXPECT_EQ(b["s.bits DEF"], "[unsigned bits : 3]");
+    EXPECT_EQ(b["s.arr DEF"], "[int arr[4]]");
+}
+
+// What a macro made, with its name pasted in clang's scratch space: the body
+// cannot be placed in the text, and the instance's extent stands for it.  A
+// struct made so does not look like a forward declaration.  A function made so
+// keeps what it had.
+TEST(Bodies, WhatAMacroMadeHasItsExtentForABody) {
+    BuiltFixture built("body_macro_record", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["made_s DEF"], "[MAKE_STRUCT(made)]");
+    EXPECT_EQ(b["holder DEF"], "[{ DECL_FIELD(x); int y; }]");
+    EXPECT_EQ(b["holder.x_f DEF"], "[DECL_FIELD(x)]");
+    EXPECT_EQ(b["holder.y DEF"], "[int y]");
+    EXPECT_EQ(b["g_fn DEF"], "[MAKE_FN(g)]");
+}
+
+// A prototype and a comment have none; the function's definition keeps its
+// braces.
+TEST(Bodies, APrototypeAndACommentHaveNone) {
+    BuiltFixture built("body_none", std::vector<std::string>{"main.c"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["add_one DECL"], "none");
+    EXPECT_EQ(b["add_one DOC"], "none");
+    EXPECT_EQ(b["add_one DEF"], "[{ return x + 1; }]");
+}
+
+// C++, by the same table: a record's braces, a field's extent, an enum
+// constant's value, a free function's braces.
+TEST(Bodies, CxxKindsFollowTheSameTable) {
+    BuiltFixture built("body_cxx", std::vector<std::string>{"main.cpp"});
+    auto b = bodiesOf(built);
+    EXPECT_EQ(b["S DEF"], "[{\n    int f;\n    int m() { return f; }\n}]");
+    EXPECT_EQ(b["S.f DEF"], "[int f]");
+    EXPECT_EQ(b["E DEF"], "[{ A = 1, B }]");
+    EXPECT_EQ(b["A DEF"], "[1]");
+    EXPECT_EQ(b["B DEF"], "[B]");
+    EXPECT_EQ(b["free_fn DEF"], "[{ return 0; }]");
+    // `S s;` is constructed by an initializer nobody wrote: none is written.
+    EXPECT_EQ(b["default_s DEF"], "[ns::S default_s]");
+    EXPECT_EQ(b["braced_s DEF"], "[{}]");
+}
+
+// Over every C fixture: a definition always has a body, inside its extent; a
+// declaration and a comment never have one.
+TEST(Bodies, EveryDefinitionHasABodyAndNothingElseDoes) {
+    for (auto& dir : fs::directory_iterator(FIXTURE_DIR)) {
+        if (!dir.is_directory()) continue;
+        std::vector<std::string> srcs;
+        for (auto& e : fs::directory_iterator(dir.path()))
+            if (e.path().extension() == ".c") srcs.push_back(e.path().filename().string());
+        if (srcs.empty()) continue;
+        std::sort(srcs.begin(), srcs.end());
+        const std::string fixture = dir.path().filename().string();
+        BuiltFixture built(fixture.c_str(), srcs);
+        for (const auto& obj : built.project.objects())
+            for (const auto& i : obj.symbol_instances()) {
+                const std::string where = fixture + ": " + built.name.at(i.symbol_local_id());
+                switch (i.instance_type()) {
+                case askl::index::InstanceType::DEFINITION:
+                    EXPECT_TRUE(i.has_content()) << where;
+                    EXPECT_LE(i.start_offset(), i.content().start()) << where;
+                    EXPECT_LE(i.content().start(), i.content().end()) << where;
+                    EXPECT_LE(i.content().end(), i.end_offset()) << where;
+                    break;
+                case askl::index::InstanceType::DECLARATION:
+                case askl::index::InstanceType::DOCUMENTATION:
+                    EXPECT_FALSE(i.has_content()) << where;
+                    break;
+                default:
+                    break;
+                }
+            }
+    }
+}

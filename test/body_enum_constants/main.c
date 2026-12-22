@@ -1,0 +1,1 @@
+enum e { NO_VALUE, WITH_VALUE = 5, EXPR = WITH_VALUE + 1 };

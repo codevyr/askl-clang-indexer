@@ -93,7 +93,7 @@ CXChildVisitResult Stage1::macroVisitor(CXCursor cursor, CXCursor parent, CXClie
             const size_t after_name = static_cast<size_t>(start_off) + sname.size();
             const bool function_like = after_name < content.size() && content[after_name] == '(';
             self->macro_bodies_.push_back(
-                {cursor, fi, start_off, end_off, sname, function_like});
+                {cursor, fi, start_off, end_off, sname, function_like, sym_id});
             self->macro_def_index_[sname] = self->macro_bodies_.size() - 1;
             // Where normal code stops; see `insideDefine`.
             self->define_spans_[fi][static_cast<int32_t>(start_off)] =
@@ -338,6 +338,7 @@ void Stage1::linkMacroBodies(CXTranslationUnit tu) {
                 if (clang_getTokenKind(toks[i]) == CXToken_Identifier) params.insert(text[i]);
             body_begin = i < n ? i + 1 : n;
         }
+        recordMacroBody(b, toks, n, body_begin);
 
         // A FUNCTION-LIKE MACRO IS USED ONLY WHERE IT IS CALLED OR HANDED ON.
         //
@@ -435,6 +436,51 @@ void Stage1::linkMacroBodies(CXTranslationUnit tu) {
         }
         clang_disposeTokens(tu, toks, n);
     }
+}
+
+void Stage1::recordMacroBody(const MacroBody& b, const CXToken* toks, unsigned n,
+                             unsigned body_begin) {
+    auto& instances = result_.files[b.file_idx].instances;
+    auto at = file_inst_index_[b.file_idx].find(
+        InstKey{b.sym_id, INSTTYPE_DEFINITION, static_cast<int32_t>(b.start),
+                static_cast<int32_t>(b.end)});
+    if (at == file_inst_index_[b.file_idx].end()) return;
+    InstanceData& d = instances[at->second];
+    if (d.content_start >= 0) return;
+
+    // A comment is not a token of the replacement list.
+    CXTranslationUnit tu = clang_Cursor_getTranslationUnit(b.cursor);
+    while (body_begin < n && clang_getTokenKind(toks[body_begin]) == CXToken_Comment)
+        ++body_begin;
+
+    // `#define X` with nothing after it: an empty body, but a body.
+    int32_t start = static_cast<int32_t>(b.end);
+    if (body_begin < n) {
+        CXFile tok_file = nullptr;
+        unsigned tok_start = 0;
+        clang_getSpellingLocation(clang_getRangeStart(clang_getTokenExtent(tu, toks[body_begin])),
+                                  &tok_file, nullptr, nullptr, &tok_start);
+        // A token after a line splice starts at the splice (see
+        // `linkMacroBodies`); the body starts at the token's own text.
+        const std::vector<uint8_t>& text = result_.files[b.file_idx].content;
+        size_t p = tok_start;
+        while (p < b.end && p < text.size()) {
+            if (text[p] == ' ' || text[p] == '\t') {
+                ++p;
+            } else if (text[p] == '\\' && p + 1 < text.size() && text[p + 1] == '\n') {
+                p += 2;
+            } else if (text[p] == '\\' && p + 2 < text.size() && text[p + 1] == '\r' &&
+                       text[p + 2] == '\n') {
+                p += 3;
+            } else {
+                break;
+            }
+        }
+        // Not placed in the text: the extent stands for it, as for every kind.
+        start = tok_file && p < b.end ? static_cast<int32_t>(p) : static_cast<int32_t>(b.start);
+    }
+    d.content_start = start;
+    d.content_end = static_cast<int32_t>(b.end);
 }
 
 void Stage1::linkDeclared() {
@@ -567,6 +613,7 @@ void Stage1::indexChildField(CXCursor child) {
         size_t fi = getOrCreateFile(file);
         InstanceData d{sym_id, static_cast<int32_t>(start), static_cast<int32_t>(end), INSTTYPE_DEFINITION};
         fillSpans(child, file, d);
+        fillBody(child, file, fi, d);
         markOrigin(child, fi, d);
         addInstance(fi, d, true);
     }
@@ -578,19 +625,26 @@ void Stage1::indexChildField(CXCursor child) {
 // that symbols referenced in a macro body (e.g. a TypeRef to the variable's
 // type) appear within the expanded declaration's instance range, enabling
 // containment queries like `data @i {...} / #i {type}`.
+// Where `range` expands in `file`, when that is inside the instance's extent.
+static bool spanInside(CXSourceRange range, CXFile file, const InstanceData& d,
+                       int32_t& out_start, int32_t& out_end) {
+    CXFile f = nullptr;
+    unsigned s = 0, e = 0;
+    if (!getExpansionRange(range, f, s, e, /*clamp_zero_width=*/true)) return false;
+    if (!f || !clang_File_isEqual(f, file)) return false;
+    // A span outside the instance's own extent is not a finer detail of it
+    // -- that happens for ##-pasted names, which clang places in a virtual
+    // <scratch space> buffer rather than in any file.
+    if (static_cast<int32_t>(s) < d.start_offset || static_cast<int32_t>(e) > d.end_offset)
+        return false;
+    out_start = static_cast<int32_t>(s);
+    out_end = static_cast<int32_t>(e);
+    return true;
+}
+
 void Stage1::fillSpans(CXCursor cursor, CXFile file, InstanceData& d) {
     auto record = [&](CXSourceRange range, int32_t& out_start, int32_t& out_end) {
-        CXFile f = nullptr;
-        unsigned s = 0, e = 0;
-        if (!getExpansionRange(range, f, s, e, /*clamp_zero_width=*/true)) return;
-        if (!f || !clang_File_isEqual(f, file)) return;
-        // A span outside the instance's own extent is not a finer detail of it
-        // -- that happens for ##-pasted names, which clang places in a virtual
-        // <scratch space> buffer rather than in any file.
-        if (static_cast<int32_t>(s) < d.start_offset || static_cast<int32_t>(e) > d.end_offset)
-            return;
-        out_start = static_cast<int32_t>(s);
-        out_end = static_cast<int32_t>(e);
+        spanInside(range, file, d, out_start, out_end);
     };
 
     record(clang_Cursor_getSpellingNameRange(cursor, 0, 0), d.name_start, d.name_end);
@@ -617,6 +671,119 @@ void Stage1::fillSpans(CXCursor cursor, CXFile file, InstanceData& d) {
             d.sig_end = d.content_start;
         }
     }
+}
+
+// The braces of a record written in `text[start, end)`: the first `{` that is
+// not in a comment or a literal, to the `}` the extent ends on.  Nothing where
+// the extent does not end on `}`: then the record's text is a macro's.
+static bool bracesIn(const std::vector<uint8_t>& text, int32_t start, int32_t end,
+                     int32_t& open) {
+    if (start < 0 || end <= start || static_cast<size_t>(end) > text.size() ||
+        text[static_cast<size_t>(end - 1)] != '}')
+        return false;
+    for (int32_t i = start; i < end - 1; ++i) {
+        const uint8_t c = text[static_cast<size_t>(i)];
+        const uint8_t next = text[static_cast<size_t>(i + 1)];
+        if (c == '{') {
+            open = i;
+            return true;
+        }
+        if (c == '/' && next == '*') {
+            for (i += 2; i + 1 < end && !(text[static_cast<size_t>(i)] == '*' &&
+                                          text[static_cast<size_t>(i + 1)] == '/');
+                 ++i) {
+            }
+            ++i;
+        } else if (c == '/' && next == '/') {
+            while (i < end && text[static_cast<size_t>(i)] != '\n') ++i;
+        } else if (c == '"' || c == '\'') {
+            for (++i; i < end && text[static_cast<size_t>(i)] != c; ++i)
+                if (text[static_cast<size_t>(i)] == '\\') ++i;
+        }
+    }
+    return false;
+}
+
+void Stage1::fillBody(CXCursor cursor, CXFile file, size_t fi, InstanceData& d) const {
+    // ONE LAW: the instance is the thing itself (DEFINITION, as the indexer
+    // already decided it) or it has no body.  A prototype, an `extern`, a
+    // forward declaration have none.
+    if (d.instance_type != INSTTYPE_DEFINITION) return;
+    // A function's braces, from `fillSpans`.
+    if (d.content_start >= 0) return;
+
+    const std::vector<uint8_t>& text = result_.files[fi].content;
+    int32_t start = -1, end = -1;
+    bool placed = false;
+    switch (clang_getCursorKind(cursor)) {
+    case CXCursor_StructDecl:
+    case CXCursor_UnionDecl:
+    case CXCursor_EnumDecl:
+        if (bracesIn(text, d.start_offset, d.end_offset, start)) {
+            end = d.end_offset;
+            placed = true;
+        }
+        break;
+    case CXCursor_TypedefDecl: {
+        // One that wraps a record's definition has that record's body;
+        // `typedef struct x x_t;` and `typedef int myint;` have their extent.
+        CXCursor record = clang_getNullCursor();
+        clang_visitChildren(
+            cursor,
+            [](CXCursor child, CXCursor, CXClientData data) {
+                const CXCursorKind k = clang_getCursorKind(child);
+                if ((k == CXCursor_StructDecl || k == CXCursor_UnionDecl ||
+                     k == CXCursor_EnumDecl) &&
+                    clang_isCursorDefinition(child)) {
+                    *static_cast<CXCursor*>(data) = child;
+                    return CXChildVisit_Break;
+                }
+                return CXChildVisit_Continue;
+            },
+            &record);
+        int32_t rs = -1, re = -1;
+        if (!clang_Cursor_isNull(record) &&
+            spanInside(clang_getCursorExtent(record), file, d, rs, re) &&
+            bracesIn(text, rs, re, start)) {
+            end = re;
+            placed = true;
+        }
+        break;
+    }
+    case CXCursor_VarDecl: {
+        // C++ gives `S s;` an initializer nobody wrote: the construction,
+        // placed on the name.  What ends there is not written after it.
+        CXCursor init = clang_Cursor_getVarDeclInitializer(cursor);
+        if (!clang_Cursor_isNull(init))
+            placed = spanInside(clang_getCursorExtent(init), file, d, start, end) &&
+                     !(d.name_end >= 0 && end <= d.name_end);
+        break;
+    }
+    case CXCursor_EnumConstantDecl: {
+        // The value, where one is written: the constant's only expression.
+        CXCursor value = clang_getNullCursor();
+        clang_visitChildren(
+            cursor,
+            [](CXCursor child, CXCursor, CXClientData data) {
+                if (!clang_isExpression(clang_getCursorKind(child)))
+                    return CXChildVisit_Continue;
+                *static_cast<CXCursor*>(data) = child;
+                return CXChildVisit_Break;
+            },
+            &value);
+        if (!clang_Cursor_isNull(value))
+            placed = spanInside(clang_getCursorExtent(value), file, d, start, end);
+        break;
+    }
+    default:
+        // A field: its extent.
+        break;
+    }
+    // Where the kind's body could not be placed in the text -- a record or a
+    // name made by a macro, a span in clang's scratch space -- or the kind
+    // has none narrower, the extent stands for it.  Never "no body".
+    d.content_start = placed ? start : d.start_offset;
+    d.content_end = placed ? end : d.end_offset;
 }
 
 int32_t Stage1::stackParent(size_t fi) const {
@@ -1767,6 +1934,7 @@ void Stage1::visitCursor(CXCursor cursor, CXCursor parent) {
             size_t fi = getOrCreateFile(range_file);
             InstanceData d{sym_id, static_cast<int32_t>(start_off), static_cast<int32_t>(end_off), inst_type};
             fillSpans(cursor, range_file, d);
+            fillBody(cursor, range_file, fi, d);
             markOrigin(cursor, fi, d);
             addInstance(fi, d, true);
             addDocComment(cursor, sym_id, fi);
@@ -1816,6 +1984,7 @@ void Stage1::visitCursor(CXCursor cursor, CXCursor parent) {
                 size_t fi = getOrCreateFile(range_file);
                 InstanceData d{sym_id, static_cast<int32_t>(start_off), static_cast<int32_t>(end_off), inst_type};
                 fillSpans(cursor, range_file, d);
+                fillBody(cursor, range_file, fi, d);
                 markOrigin(cursor, fi, d);
                 addInstance(fi, d, true);
                 addDocComment(cursor, sym_id, fi);
@@ -1843,6 +2012,7 @@ void Stage1::visitCursor(CXCursor cursor, CXCursor parent) {
             size_t fi = getOrCreateFile(range_file);
             InstanceData d{sym_id, static_cast<int32_t>(start_off),
                            static_cast<int32_t>(end_off), INSTTYPE_DEFINITION};
+            fillBody(cursor, range_file, fi, d);
             markOrigin(cursor, fi, d);
             addInstance(fi, d, true);
         }
@@ -1865,6 +2035,7 @@ void Stage1::visitCursor(CXCursor cursor, CXCursor parent) {
             size_t fi = getOrCreateFile(range_file);
             InstanceData d{sym_id, static_cast<int32_t>(start_off), static_cast<int32_t>(end_off), inst_type};
             fillSpans(cursor, range_file, d);
+            fillBody(cursor, range_file, fi, d);
             markOrigin(cursor, fi, d);
             addInstance(fi, d, true);
             addDocComment(cursor, sym_id, fi);

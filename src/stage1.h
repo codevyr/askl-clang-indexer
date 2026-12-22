@@ -409,6 +409,9 @@ private:
         std::string name;      // the macro being defined
         /// It takes arguments: `(` follows the name with nothing between.
         bool function_like = false;
+        /// The macro's symbol: with `file_idx`, `start` and `end`, its
+        /// instance, whose body `linkMacroBodies` records.
+        int64_t sym_id = -1;
     };
     std::vector<MacroBody> macro_bodies_;
 
@@ -677,6 +680,18 @@ private:
     /// the indexer cannot determine at -1.  Only spans that land in `file` and
     /// inside the instance's own extent are recorded.
     static void fillSpans(CXCursor cursor, CXFile file, InstanceData& d);
+    /// THE BODY (`content`): a DEFINITION has one, nothing else does.  What it
+    /// is depends on the kind -- a function's or a record's braces, a
+    /// variable's or an enum constant's initializer -- and where the indexer
+    /// cannot place that in the text, or the kind has none narrower (a field,
+    /// a typedef, a variable without an initializer), the instance's extent.
+    /// A `#define`'s is set by `linkMacroBodies`.  After `fillSpans`.
+    void fillBody(CXCursor cursor, CXFile file, size_t fi, InstanceData& d) const;
+    /// A `#define`'s body: its replacement text, from the first token after
+    /// the name or the parameter list (`toks[body_begin]`) to the end.  With
+    /// none, an EMPTY span where the name or the parameter list ends.
+    void recordMacroBody(const MacroBody& b, const CXToken* toks, unsigned n,
+                         unsigned body_begin);
 
     // Names of types whose hoisted EnumDecl/StructDecl/UnionDecl should skip
     // TYPE instance creation because a TypedefDecl already covers it.
