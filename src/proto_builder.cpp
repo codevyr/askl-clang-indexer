@@ -108,6 +108,15 @@ void nestUnderContainers(askl::index::Object* obj,
         chain[d]->set_nesting_level(static_cast<int32_t>(d));
     }
 }
+
+/// A PLACE'S BODY IS ITS EXTENT: a directory's or a module's place in a file
+/// (`Containment`) has the file's range, and a directory's own row
+/// (`Sentinel`) the empty range it stands on.
+void setContent(askl::index::SymbolInstance* inst) {
+    auto* sp = inst->mutable_content();
+    sp->set_start(inst->start_offset());
+    sp->set_end(inst->end_offset());
+}
 } // namespace
 
 BuildResult ProtoBuilder::build(
@@ -120,8 +129,10 @@ BuildResult ProtoBuilder::build(
     askl::index::Project project;
     project.set_project_name(project_name);
     project.set_root_path(root_path);
-
-
+    // The claim that every instance with a body has its `content` and no
+    // other has one.  This is the only `Project` the indexer writes: the
+    // `contents-*.pb` chunks are `ContentBatch`es.
+    project.set_states_bodies(true);
 
     // Add all symbols and collect directory/module symbol IDs in a single pass
     std::unordered_map<std::string, int64_t> dirSymbolID;
@@ -276,6 +287,8 @@ BuildResult ProtoBuilder::build(
         inst->set_instance_type(askl::index::InstanceType::SENTINEL);
         inst->set_start_offset(0);
         inst->set_end_offset(0);
+        // A directory has no text of its own: an EMPTY body, which is a body.
+        setContent(inst);
 
         dirObjectIndex[dirPath] = idx;
     }
@@ -295,6 +308,9 @@ BuildResult ProtoBuilder::build(
         inst->set_start_offset(0);
         // Use file.content.size() via content_entries instead of obj->content().size()
         inst->set_end_offset(static_cast<int32_t>(content_entries[i].second->size()));
+        // The directory does hold the file, whether a compilation read it or
+        // not: its place in the file has the file's range as its body.
+        setContent(inst);
     }
 
     // Add parent→child refs on directory sentinels
@@ -323,6 +339,7 @@ BuildResult ProtoBuilder::build(
         inst->set_instance_type(askl::index::InstanceType::CONTAINMENT);
         inst->set_start_offset(0);
         inst->set_end_offset(static_cast<int32_t>(content_entries[i].second->size()));
+        setContent(inst);  // as a directory's place
     }
 
     // Both containment loops have run, so each file object now knows its full

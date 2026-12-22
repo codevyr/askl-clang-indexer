@@ -502,7 +502,10 @@ void Indexer::addGitTrackedFiles() {
 }
 
 void Indexer::addFile(const std::string& abs_path) {
-    // Skip if already indexed
+    // Skip if already indexed.  This is where the two ways a file arrives
+    // meet: a file a translation unit opened is already here, with its body
+    // (`Stage1::getOrCreateFile`), and stays so.  Only a file no unit opened
+    // goes on, and nothing read it: its row has no body.
     if (file_index_.count(abs_path)) return;
 
     // Skip non-regular files (directories, submodules, symlinks to dirs, etc.)

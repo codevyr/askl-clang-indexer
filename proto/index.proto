@@ -9,6 +9,12 @@ message Project {
   reserved 3;  // was modules - now symbols are project-level
   repeated Object objects = 4;
   repeated Symbol symbols = 5;  // All symbols including modules
+
+  // The indexer gives a `content` span to every instance that has a
+  // body, and none to one that has not (a prototype, an `extern`, a
+  // forward declaration, a comment, a file nothing read).  Unset, the
+  // index does not say, and an absent `content` means "not stated".
+  bool states_bodies = 6;
 }
 
 // Module message removed - modules are now symbols with type=MODULE
@@ -60,7 +66,9 @@ message Symbol {
 }
 
 // A half-open [start, end) range within an object.  Used for the optional
-// finer spans of an instance; absence means "the indexer does not know".
+// finer spans of an instance.  Absent and empty differ: an empty span is
+// there and holds no text; what an absent one says is given at each field
+// that holds a span.
 message Span {
   int32 start = 1;
   int32 end = 2;
@@ -119,6 +127,10 @@ message SymbolInstance {
   // source, `signature` for kinds that cannot be declared.
   Span name = 8;
   Span signature = 9;
+  // CONTENT: the instance's body.  In an index that sets
+  // `Project.states_bodies`, an absent `content` says the instance has no
+  // body; in one that does not, it says nothing.  The upload refuses a
+  // `content` that lies outside the extent.
   Span content = 10;
 }
 

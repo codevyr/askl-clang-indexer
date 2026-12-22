@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
@@ -4840,8 +4841,63 @@ TEST(Bodies, CxxKindsFollowTheSameTable) {
     EXPECT_EQ(b["braced_s DEF"], "[{}]");
 }
 
+namespace {
+/// WHAT `states_bodies` CLAIMS, checked over one project as it was written.
+///
+/// The project says it states bodies; every definition has a body inside its
+/// extent; a declaration and a comment have none; a file's own row has the
+/// whole file exactly when a translation unit opened it (`opened`, by the
+/// object's path); a place of a directory or a module in a file (`Containment`)
+/// has its whole extent, read or not; a directory's own row (`Sentinel`) has an
+/// empty span at its offset -- present, not absent.
+void expectBodiesStated(const askl::index::Project& project,
+                        const std::function<bool(const std::string&)>& opened,
+                        const std::string& fixture) {
+    EXPECT_TRUE(project.states_bodies()) << fixture;
+    for (const auto& obj : project.objects())
+        for (const auto& i : obj.symbol_instances()) {
+            const std::string where = fixture + ": " + obj.module_path() + " #" +
+                                      std::to_string(i.symbol_local_id()) + " type " +
+                                      std::to_string(i.instance_type());
+            const auto whole = std::make_pair(i.start_offset(), i.end_offset());
+            const auto body = std::make_pair(i.content().start(), i.content().end());
+            switch (i.instance_type()) {
+            case askl::index::InstanceType::DEFINITION:
+                EXPECT_TRUE(i.has_content()) << where;
+                EXPECT_LE(i.start_offset(), i.content().start()) << where;
+                EXPECT_LE(i.content().start(), i.content().end()) << where;
+                EXPECT_LE(i.content().end(), i.end_offset()) << where;
+                break;
+            case askl::index::InstanceType::DECLARATION:
+            case askl::index::InstanceType::DOCUMENTATION:
+                EXPECT_FALSE(i.has_content()) << where;
+                break;
+            case askl::index::InstanceType::SOURCE:
+            case askl::index::InstanceType::HEADER:
+            case askl::index::InstanceType::BUILD:
+            case askl::index::InstanceType::INST_FILE:
+                EXPECT_EQ(i.has_content(), opened(obj.filesystem_path())) << where;
+                if (i.has_content()) EXPECT_EQ(body, whole) << where;
+                break;
+            case askl::index::InstanceType::CONTAINMENT:
+                EXPECT_TRUE(i.has_content()) << where;
+                EXPECT_EQ(body, whole) << where;
+                break;
+            case askl::index::InstanceType::SENTINEL:
+                EXPECT_TRUE(i.has_content()) << where;
+                EXPECT_EQ(body, std::make_pair(i.start_offset(), i.start_offset())) << where;
+                break;
+            default:
+                break;
+            }
+        }
+}
+} // namespace
+
 // Over every C fixture: a definition always has a body, inside its extent; a
-// declaration and a comment never have one.
+// declaration and a comment never have one.  Every file of a fixture is opened
+// by its compilation (nothing lists the rest), so every file has its body, and
+// so does every place of a directory in a file and every directory's own row.
 TEST(Bodies, EveryDefinitionHasABodyAndNothingElseDoes) {
     for (auto& dir : fs::directory_iterator(FIXTURE_DIR)) {
         if (!dir.is_directory()) continue;
@@ -4852,23 +4908,92 @@ TEST(Bodies, EveryDefinitionHasABodyAndNothingElseDoes) {
         std::sort(srcs.begin(), srcs.end());
         const std::string fixture = dir.path().filename().string();
         BuiltFixture built(fixture.c_str(), srcs);
-        for (const auto& obj : built.project.objects())
-            for (const auto& i : obj.symbol_instances()) {
-                const std::string where = fixture + ": " + built.name.at(i.symbol_local_id());
-                switch (i.instance_type()) {
-                case askl::index::InstanceType::DEFINITION:
-                    EXPECT_TRUE(i.has_content()) << where;
-                    EXPECT_LE(i.start_offset(), i.content().start()) << where;
-                    EXPECT_LE(i.content().start(), i.content().end()) << where;
-                    EXPECT_LE(i.content().end(), i.end_offset()) << where;
-                    break;
-                case askl::index::InstanceType::DECLARATION:
-                case askl::index::InstanceType::DOCUMENTATION:
-                    EXPECT_FALSE(i.has_content()) << where;
-                    break;
-                default:
-                    break;
-                }
-            }
+        expectBodiesStated(built.project, [](const std::string&) { return true; }, fixture);
     }
+}
+
+// A FILE'S BODY IS THE WHOLE FILE WHEN A COMPILATION OPENED IT, and it has none
+// when only git lists it.  `body_files` is copied into a git repository of its
+// own, so that git lists every file of it: `main.c` is compiled, as a kbuild
+// module; it includes `defs.h`, an empty `empty.h` and `skipped.h`, which its
+// include guard skips entirely; `out.h` lies outside the project and git does
+// not list it.  `extra/unused.c` and `extra/notes.txt` only git lists.  The
+// directories' and the module's places in every file, read or not, have the
+// file's range; the directories' own rows an empty one.  Read back from what
+// `Indexer::write` put on disk, every chunk of it.
+TEST(Bodies, AFileHasABodyWhenACompilationOpenedIt) {
+    TempDir tmp = makeTempDir();
+    const std::string base = fs::canonical(tmp.path).string();
+    const std::string proj = base + "/proj";
+    const std::string outside = base + "/outside";
+    fs::copy(std::string(FIXTURE_DIR) + "/body_files", proj, fs::copy_options::recursive);
+    fs::create_directories(outside);
+    {
+        std::ofstream out(outside + "/out.h");
+        out << "int from_outside(void);\n";
+    }
+    ASSERT_EQ(std::system(("git -C '" + proj + "' init -q && git -C '" + proj +
+                           "' add -A")
+                              .c_str()),
+              0);
+
+    TempDir commands = makeTempDir();
+    generateCompileCommands(proj, commands.path, {"main.c"},
+                            "-include " + outside +
+                                "/out.h -DMODULE -D__KBUILD_MODNAME=bodymod");
+    Indexer indexer("test", commands.path, proj, 1, proj, false, false, "kbuild");
+    indexer.run();
+    const std::string written = base + "/index";
+    indexer.write(written);
+
+    const std::set<std::string> opened = {proj + "/main.c", proj + "/defs.h",
+                                          proj + "/empty.h", proj + "/skipped.h",
+                                          outside + "/out.h"};
+    const std::set<std::string> listed_only = {proj + "/extra/unused.c",
+                                               proj + "/extra/notes.txt"};
+
+    size_t projects = 0;
+    for (auto& e : fs::directory_iterator(written)) {
+        const std::string fname = e.path().filename().string();
+        std::ifstream in(e.path(), std::ios::binary);
+        const std::string data((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        if (fname.rfind("contents-", 0) == 0) {
+            askl::index::ContentBatch batch;
+            EXPECT_TRUE(batch.ParseFromString(data)) << fname;
+            continue;
+        }
+        ASSERT_EQ(fname, "project.pb");
+        askl::index::Project project;
+        ASSERT_TRUE(project.ParseFromString(data));
+        ++projects;
+        expectBodiesStated(
+            project, [&](const std::string& path) { return opened.count(path) > 0; },
+            fname);
+
+        // Every row the table names is there to be checked.
+        std::unordered_map<int64_t, std::pair<std::string, askl::index::SymbolType>> sym;
+        for (const auto& s : project.symbols()) sym[s.local_id()] = {s.name(), s.type()};
+        std::set<std::string> files;
+        std::set<std::pair<std::string, std::string>> places;  // (file, container)
+        size_t sentinels = 0;
+        for (const auto& obj : project.objects())
+            for (const auto& i : obj.symbol_instances()) {
+                if (i.instance_type() == askl::index::InstanceType::SENTINEL) ++sentinels;
+                if (sym[i.symbol_local_id()].second == askl::index::SymbolType::FILE)
+                    files.insert(obj.filesystem_path());
+                if (i.instance_type() == askl::index::InstanceType::CONTAINMENT)
+                    places.insert({obj.filesystem_path(), sym[i.symbol_local_id()].first});
+            }
+        std::set<std::string> want_files = opened;
+        want_files.insert(listed_only.begin(), listed_only.end());
+        EXPECT_EQ(files, want_files);
+        EXPECT_TRUE(places.count({proj + "/main.c", "bodymod"}));
+        EXPECT_TRUE(places.count({proj + "/main.c", proj}));
+        EXPECT_TRUE(places.count({proj + "/extra/unused.c", proj + "/extra"}));
+        EXPECT_TRUE(places.count({proj + "/extra/notes.txt", proj + "/extra"}));
+        EXPECT_TRUE(places.count({outside + "/out.h", outside}));
+        EXPECT_GT(sentinels, 0u);
+    }
+    EXPECT_EQ(projects, 1u);
 }

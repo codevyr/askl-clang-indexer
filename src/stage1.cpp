@@ -41,6 +41,15 @@ size_t Stage1::getOrCreateFile(CXFile file) {
     const int32_t file_inst_type = filetypeToInstType(fd.filetype);
     fd.instances.push_back(
         {file_sym_id, 0, static_cast<int32_t>(fd.content.size()), file_inst_type});
+    // A FILE THIS UNIT OPENED HAS A BODY, the whole file.  Every file this is
+    // asked about is one clang entered for this translation unit -- the main
+    // file, every `#include`d one (`process` walks the inclusions), any file
+    // a cursor's location lies in -- so it was read by a compilation, even
+    // when nothing is attributed to it (an empty header, one whose guard
+    // skipped all of it).  A file only git lists comes from
+    // `Indexer::addFile` and has none.
+    fd.instances.back().content_start = 0;
+    fd.instances.back().content_end = static_cast<int32_t>(fd.content.size());
 
     size_t idx = result_.files.size();
     result_.files.push_back(std::move(fd));
